@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -1069,9 +1070,17 @@ def test_stopped_update_puts_back_env_so_later_runs_save_the_right_one(tmp_path,
             f'#!/bin/sh\n{real_mv} "$@"; s=$?\ncase "$1 $2" in {SWAP_MOVES[0]}) kill -9 "$PPID" ;; esac\nexit $s\n')
         (tmp_path / "bin/mv").chmod(0o700)
     else:
-        # SIGKILL the update itself, the parent of build-check.sh, during the image check.
-        (scripts / "check-containers.sh").write_text('kill -9 "$(ps -o ppid= -p "$PPID")"\nsleep 5\n')
-    run_script(scripts, "update-remote.sh", env, "compose.static.yaml")
+        # SIGKILL the update itself, the parent of build-check.sh, during the image check. Kill it only if
+        # it is the update this test started: after the first kill, build-check.sh is adopted by another
+        # process (on a Linux desktop, systemd --user), and a blind kill would end the user session.
+        (scripts / "check-containers.sh").write_text(
+            'target=$(ps -o ppid= -p "$PPID" | tr -d " ")\n'
+            f'case "$(ps -o args= -p "$target")" in "sh {scripts}/update-remote.sh compose.static.yaml")\n'
+            '    kill -9 "$target" ;;\n'
+            'esac\n'
+            'exit 1\n')
+    stopped = run_script(scripts, "update-remote.sh", env, "compose.static.yaml")
+    assert stopped.returncode == -signal.SIGKILL, stopped.stderr
     assert env_value(tmp_path, "DAYFRAME_LAYOUT_ID") == "news"  # written for the apps that never started
     (tmp_path / "bin/mv").unlink(missing_ok=True)
     (scripts / "check-containers.sh").write_text("true\n")
