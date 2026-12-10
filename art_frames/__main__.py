@@ -35,7 +35,7 @@ def writable(folder):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Your website and artwork, on your screen")
+    parser = argparse.ArgumentParser(description="Art, layouts and room-sensor control for Samsung The Frame TVs")
     parser.add_argument("--demo", action="store_true", help="Sample data; no real TV commands")
     parser.add_argument("--data-dir", type=Path, default=Path(env("DATA_DIR", "data")))
     parser.add_argument("--config", type=Path, default=env("CONFIG"))

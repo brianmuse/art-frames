@@ -2188,7 +2188,7 @@ def create_app(root: Path, *, config_path=None, password=None, demo=False, testi
             try:
                 image = render(app_id=app_id, test=test)
             except WebsitePending:
-                return "Your website is preparing data. Try again in a moment.", "info", {"pending": True, **SKIPPED}
+                return "The layout is preparing data. Try again in a moment.", "info", {"pending": True, **SKIPPED}
             except Busy:
                 return "Another update is running. Try again in a moment.", "info", SKIPPED
             except Exception as error:
@@ -2594,7 +2594,7 @@ def create_app(root: Path, *, config_path=None, password=None, demo=False, testi
             }
             return messages.get(str(error), "The wake request could not be confirmed. Check the TV’s network settings."), "error"
         except WebsitePending:
-            return "Your website is preparing data. The scheduled update will retry automatically.", "info"
+            return "The layout is preparing data. The scheduled update will retry automatically.", "info"
         except Exception as error:
             app.logger.warning("%s failed: %s", name, failure(error))
             return "The TV update failed. Check that the TV is reachable and in Art Mode.", "error"
