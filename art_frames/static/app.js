@@ -632,7 +632,9 @@ document.querySelectorAll('[data-app-list]').forEach((list) => {
   add.addEventListener('click', () => {
     if (rows.children.length >= Number(list.dataset.max)) return;
     const fragment = list.querySelector('[data-list-template]').content.cloneNode(true);
-    const id = crypto.randomUUID();
+    // Not crypto.randomUUID(): browsers allow it only on HTTPS or localhost, and most people open
+    // Art Frames at a plain http:// address on their network. getRandomValues works everywhere.
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
     fragment.querySelectorAll('[name]').forEach((input) => {
       input.name = input.name.replace('__ROW__', id);
       if (input.type === 'hidden') input.value = id;
