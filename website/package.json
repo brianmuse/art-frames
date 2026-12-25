@@ -12,7 +12,7 @@
     "preview": "astro preview"
   },
   "dependencies": {
-    "@astrojs/node": "11.1.14",
+    "@astrojs/node": "11.2.2",
     "astro": "7.4.13"
   }
 }
