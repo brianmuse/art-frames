@@ -118,7 +118,7 @@ def test_inside_the_hours_the_off_step_sets_the_shortest_sleep_after_once(room, 
     assert state["night"] == "5" and state["empty_sleep"] is True and not state.get("tv_off")
     assert "TV main: room empty for 30 min; Sleep After 5 min so the TV turns itself off" in caplog.text
     saved = room["screen"].library.state(sensor_control.SAMSUNG)["saved"]
-    assert saved == {"motion_timer": "15"}  # the owner's value, for every off path
+    assert saved == {"motion_timer": "15", "motion_sensitivity": 2}  # the owner's values, for every off path
     # The blank stays, and nothing is sent again every 5 s.
     for seconds in (5, 10, 60, 120):
         assert at(room, 60 + 30 * 60 + seconds, False) == "blanked"
@@ -269,7 +269,8 @@ def test_later_wakes_after_the_off_still_wait(room):
 
 def test_turn_on_now_while_the_room_is_empty_starts_the_timer_again(room):
     turned_off(room)
-    room["display"]["power"] = "on"  # Turn on now (or the remote) with no one there
+    room["display"]["power"] = "on"  # Turn on now with no one there (Controller._asked_on)
+    sensor_control.merge(room["screen"].library, sensor_control.CONTROL, asked_on=True)
     assert at(room, 60 + 50 * 60, False) == "day"  # Sleep After off: the off step waits again
     assert control(room)["tv_off"] is False and room["display"]["motion_timer"] == "off"
     assert at(room, 60 + 50 * 60 + 5, False) == "restart" and not blanked(room)

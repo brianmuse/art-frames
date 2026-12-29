@@ -17,10 +17,16 @@ What step() does, for a TV on in Art Mode:
   key to turn the TV off: on a Frame, KEY_POWEROFF in Art Mode does nothing. The TV turns itself off when
   its own motion sensor sees no one (the frame covers it). The blank stays until then. When the TV reads
   standby after that change, it is Art Frames' own off ("tv_off", since "off_at"): the first screen-on for
-  someone after it skips the WAKE_GAP wait. When the TV is on in Art Mode again (a presence wake, the
-  remote, Turn on now), Sleep After goes off, the away steps undo, the saved image comes back, and the
-  empty room counts from then. Near a scheduled wake, Sleep After goes off again, so it never fights the
-  wake.
+  someone after it skips the WAKE_GAP wait. When the TV is on in Art Mode again with someone there (a presence
+  wake, the remote), or after Turn on now, Sleep After goes off, the away steps undo, the saved image comes
+  back, and the empty room counts from then. Near a scheduled wake, Sleep After goes off again, so it never
+  fights the wake.
+- The TV came on by itself: a Frame's own motion sensor can turn the screen on again after Sleep After turned
+  it off. When the TV is on again with the screen still blank and no one there (or no presence reading),
+  the blank and the short Sleep After stay, so the TV turns itself off again about 5 minutes later. Nothing
+  undoes, and the log has one line. A press on the remote with no one seen counts the same.
+- With the short Sleep After, Art Frames also sets the TV's motion sensitivity to its lowest level, so the
+  TV's own sensor turns the screen on less often. With Sleep After off again, the owner's level comes back.
 - Room dark (Sensor.dark_below; None: never): when the 2-minute median of the room light is below dark_below,
   the away steps run at once, even with someone there and during a pause: dim, then blank. With off_after set,
   the off step's Sleep After follows at once. While dark, nothing undoes them, no presence wake runs and the
@@ -76,7 +82,7 @@ from . import sensor_curve, sensors
 from .controller import Busy
 from .rotation import screen_off as screen_off_sent
 from .sensor_discovery import Discovery
-from .television import DisplayError, brightness_range, shortest_sleep_after
+from .television import MOTION_SENSITIVITY_RANGE, DisplayError, brightness_range, shortest_sleep_after
 from .timewords import ago
 
 log = logging.getLogger(__name__)
@@ -123,6 +129,7 @@ class Memory:
     present_since: float | None = None  # for pages: how long someone has been there
     last_samsung_try: float = 0.0
     last_night_try: float = 0.0
+    motion_tries: int = 0  # motion sensitivity changes in a row that failed (see _night_motion)
     night_error: str | None = None  # the last Sleep After failure in the log: each new reason logs once
     wrote_at: float | None = None  # when Art Frames last changed Sleep After or the light sensor
     recheck_after: float = 0.0  # no brightness recheck before this time, after a failed one
@@ -144,6 +151,9 @@ class Memory:
     # in Art Mode sets on_since: the TV off step then counts from then, so a TV someone just turned on stays on.
     was_off: bool = False
     on_since: float | None = None
+    # The TV came on by itself with the screen blank and no one there (see step): the blank and the short
+    # Sleep After stay.
+    self_woke: bool = False
     # The room is dark (Sensor.dark_below). None after a restart: the next pass takes CONTROL "dark", so a
     # restart without a light reading keeps a dark blank.
     dark: bool | None = None
@@ -469,12 +479,13 @@ AWAY_ACTIONS = (
 # asks the next pass to count the empty room from then: an undo of the blank outside sensor control sets it.
 # "empty_sleep" is True while "night" was set inside the hours for the empty room (the TV off step). "tv_off" is
 # True while the TV is in standby after that, since "off_at". "dark" is True while the room is dark
-# (Sensor.dark_below).
+# (Sensor.dark_below). "asked_on" is True after the owner's Turn on now, until the next pass that sees the TV
+# on in Art Mode: that TV did not come on by itself.
 SESSION = {"sent": None, "sent_at": None, "paused_until": None, "paused_at": None, "away": False,
            "before_away": None, "unconfirmed": 0, "before": None, "readback": None, "asked": None, "got": None,
            "blanked": False, "night": None, "suggest": None, "wake_at": None, "wake_failures": 0,
            "wake_result": None, "empty_again": False, "empty_sleep": False,
-           "tv_off": False, "off_at": None, "dark": False}
+           "tv_off": False, "off_at": None, "dark": False, "asked_on": False}
 # After this many changes in a row that the TV does not confirm, Art Frames holds the brightness.
 MAX_UNCONFIRMED = 3
 # A TV that rounds the brightness sets a level at most this far from the one asked for.
@@ -750,12 +761,16 @@ def _night(screen, cfg, memory, state, presence, inside, now, empty=False, dark=
         memory.night_error = None
     elif code != "busy" and code != memory.night_error:
         memory.night_error = code  # once per reason, not every try
-        log.warning("TV %s: Sleep After not changed (%s); Art Frames tries again in %s min", screen.id, code,
-                    SAMSUNG_RETRY // 60)
+        motion = code.startswith(MOTION)
+        log.warning("TV %s: %s not changed (%s); Art Frames tries again in %s min", screen.id,
+                    "motion sensitivity" if motion else "Sleep After", code.removeprefix(MOTION), SAMSUNG_RETRY // 60)
     return code
 
 
 NIGHT_DONE = {"tv_off", "night", "day"}
+MOTION = "motion-"  # a _set_night code that starts with this: the motion sensitivity change failed
+# The TV does not take a motion sensitivity change at all, so trying again does not help.
+MOTION_REFUSED = REFUSED | {"not-reported", "out-of-range"}
 
 
 def _quiet_for(memory, now):
@@ -793,6 +808,12 @@ def _set_night(screen, cfg, memory, want_night, inside, now, dark=False):
             return error
         if result.reported != value:
             return "not-confirmed"
+    error = _night_motion(screen, memory, settings, want_night, now)
+    if error:
+        if error == "busy":
+            memory.last_night_try = now - SAMSUNG_RETRY + BUSY_RETRY
+            return error
+        return MOTION + error
     memory.last_night_try = 0.0
     merge(library, CONTROL, night=value if want_night else None, empty_sleep=want_night and inside)
     if want_night and inside:
@@ -805,6 +826,54 @@ def _set_night(screen, cfg, memory, want_night, inside, now, dark=False):
     log.info("TV %s: Sleep After %s (%s)", screen.id, value,
              "after the set hours" if want_night else "someone is there" if not inside else "inside the set hours")
     return "night" if want_night else "day"
+
+
+def _night_motion(screen, memory, settings, want_night, now):
+    """Motion sensitivity for _set_night, after Sleep After has its value. Returns an error code when _night
+    must try again, else None.
+
+    With the night's Sleep After: the lowest level, so the TV's own motion sensor turns the screen on less
+    often. The owner's level goes into SAMSUNG "saved" first. With Sleep After off again: the saved level
+    comes back, and "saved" forgets it, so the next night saves the level the TV has then. A TV that does not
+    list the setting is left alone. A TV that refuses the change, or MAX_SAMSUNG_TRIES failures in a row, end
+    the tries with one log line: Sleep After never waits for this setting for long.
+    """
+    ctl, library = screen.controller, screen.library
+    current = as_level(settings.get("motion_sensitivity"))
+    if current is None:
+        return None  # the TV does not list motion sensitivity
+    with state_lock(library):
+        samsung = dict(library.state(SAMSUNG) or {})
+        saved = dict(samsung.get("saved") or {})
+        if want_night and "motion_sensitivity" not in saved:
+            saved["motion_sensitivity"] = current  # saved first, so a restart in between still restores
+            library.set_state(SAMSUNG, {**samsung, "saved": saved})
+    value = MOTION_SENSITIVITY_RANGE[0] if want_night else as_level(saved.get("motion_sensitivity"))
+    if value is None:
+        return None  # day, and Art Frames did not change it
+    if current != value:
+        result, error = _tv_call(screen, ctl.set_option, "motion_sensitivity", value)
+        memory.wrote_at = now
+        if error is None and result.reported != value:
+            error = "not-confirmed"
+        if error == "busy":
+            return error
+        if error:
+            memory.motion_tries += 1
+            refused = error in MOTION_REFUSED
+            if not refused and memory.motion_tries < MAX_SAMSUNG_TRIES:
+                return error
+            memory.motion_tries = 0
+            log.warning("TV %s: motion sensitivity not changed (%s); Art Frames leaves it as it is", screen.id, error)
+            if refused and want_night:
+                _forget(library, ["motion_sensitivity"])  # the TV refused it, so it is not Art Frames' to restore
+            return None
+        log.info("TV %s: motion sensitivity %s (%s)", screen.id, value,
+                 "the lowest, while Sleep After is set" if want_night else "the level from before")
+    memory.motion_tries = 0
+    if not want_night:
+        _forget(library, ["motion_sensitivity"])
+    return None
 
 
 def _empty_long(sensor, memory, state, now):
@@ -1067,11 +1136,13 @@ def step(screen, cfg, link, memory, now):
         if memory.absent_since is not None:
             memory.absent_since = now
     status = library.state("tv_status") or {}
+    came_on = False
     if gate in {"standby", "screen-off"} or gate == "unknown" and status.get("answered") is False:
         # Off, or no answer at all (a TV that is fully off). A stale or unclear reading is not "off".
-        memory.was_off = True
+        memory.was_off, memory.self_woke = True, False
     elif gate is None and memory.was_off:
         memory.was_off, memory.on_since = False, now  # it just came on: the off step counts from now
+        came_on = True
     if gate is None and state.get("wake_result") == "tv-mode":
         state = merge(library, CONTROL, wake_result=None)  # it is in Art Mode now
     if gate in {"standby", "unknown"} and memory.wake_until is not None:
@@ -1107,20 +1178,40 @@ def step(screen, cfg, link, memory, now):
         gate = tv_gate(screen, cfg, now, own_blank=bool(state.get("blanked")), past_wake=True)
     if gate:
         return gate
+    asked_on = bool(state.get("asked_on"))
+    if asked_on:
+        state = merge(library, CONTROL, asked_on=False)  # the owner's Turn on now or Screen on: not on by itself
+    if presence is True or memory.restart or not state.get("blanked"):
+        memory.self_woke = False
+    if ((state.get("tv_off") or came_on) and state.get("blanked") and state.get("night") is not None
+            and not asked_on and not memory.restart and (presence is not True or memory.dark)):
+        # The TV is on in Art Mode again after the short Sleep After turned it off, the screen is still blank,
+        # and Art Frames did not turn it on. With no one there (or no presence reading), it came on by itself
+        # (the TV's own motion sensor, most likely): the blank and the short Sleep After stay, so it turns
+        # itself off again. In a dark room nothing undoes anyway, with someone there too.
+        if not memory.self_woke:
+            log.info("TV %s: the TV came on by itself (%s%s); blank kept, Sleep After stays %s min",
+                     screen.id, "room dark, " if memory.dark else "",
+                     "someone there" if presence is True else "nobody there" if presence is False
+                     else "no presence reading", state["night"])
+        memory.self_woke = True
+    alone = memory.self_woke and presence is not True
     if state.get("tv_off"):
-        # The TV turned itself off for the empty room, and it is on in Art Mode again: a presence wake, the
-        # remote, Turn on now or the scheduled wake. Undo the away steps now (the saved image comes back), and
-        # count the empty room from now, so the off step waits its full time again.
+        # The TV turned itself off for the empty room, and it is on in Art Mode again.
         state = merge(library, CONTROL, tv_off=False, off_at=None)
-        memory.restart = True
-        # A Sleep After try that failed while the TV slept must not wait SAMSUNG_RETRY: turn it off now.
-        memory.last_night_try = 0.0
-        if memory.absent_since is not None:
-            memory.absent_since = now
+        if not alone:
+            # Someone is there (a presence wake, the remote), or it was Turn on now or the scheduled wake. Undo
+            # the away steps now (the saved image comes back), and count the empty room from now, so the off
+            # step waits its full time again.
+            memory.restart = True
+            # A Sleep After try that failed while the TV slept must not wait SAMSUNG_RETRY: turn it off now.
+            memory.last_night_try = 0.0
+            if memory.absent_since is not None:
+                memory.absent_since = now
     # Once set for the empty room, the off step's Sleep After stays while no one is seen: a gap in the sensor
-    # readings or a restart of Art Frames must not undo it. Someone there, a TV back on (restart) or new
-    # settings do.
-    kept = (sleeping and presence is not True and sensor.off_after is not None and not memory.restart
+    # readings or a restart of Art Frames must not undo it. Someone there, a TV back on for someone (restart)
+    # or new settings do. A TV that came on by itself keeps it too.
+    kept = ((sleeping or alone) and presence is not True and sensor.off_after is not None and not memory.restart
             and bool(state.get("blanked")))
     # A dark room with the screen blank: the off step's Sleep After at once, even with someone there.
     dark_off = bool(memory.dark and state.get("blanked") and sensor.off_after is not None)
@@ -1285,6 +1376,17 @@ def _forget(library, keys):
         library.set_state(SAMSUNG, state)
 
 
+def _restore_motion(ctl, level):
+    """Put the owner's motion sensitivity back. True when the TV reports it, or does not take the setting at
+    all: then there is nothing to try again."""
+    try:
+        return ctl.set_option("motion_sensitivity", level).reported == level
+    except DisplayError as error:
+        if error.code in MOTION_REFUSED:
+            return True
+        raise
+
+
 def samsung_step(screen, cfg, memory, now):
     """Turn the Samsung settings off, or restore them, when asked and the TV is on in Art Mode.
 
@@ -1340,6 +1442,9 @@ def samsung_step(screen, cfg, memory, now):
             # Sleep After is saved only when Art Frames changed it, so "off" is restored too (after a night).
             if saved.get("motion_timer") not in (None, "unknown"):
                 done = ctl.set_option("motion_timer", saved["motion_timer"]).reported == saved["motion_timer"] and done
+            # Motion sensitivity is saved only while Art Frames holds it at the lowest level (_night_motion).
+            if as_level(saved.get("motion_sensitivity")) is not None:
+                done = _restore_motion(ctl, saved["motion_sensitivity"]) and done
     except Busy:
         result = "busy"
     except DisplayError as error:
