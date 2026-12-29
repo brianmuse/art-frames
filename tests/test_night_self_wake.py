@@ -136,7 +136,7 @@ def test_a_tv_someone_turned_off_and_on_still_gets_the_full_time(room):
     assert room["memory"].self_woke is False
 
 
-def test_a_self_wake_inside_the_hours_keeps_the_nights_sleep_after(tv, caplog):
+def test_a_self_wake_inside_the_hours_keeps_the_nights_sleep_after(tv, caplog, monkeypatch):
     # Sleep After was set after the hours (23:00). The TV comes on by itself at 07:30, inside the hours.
     tv["enable"](blank_after=5)
     at(tv, 0, True)
@@ -153,6 +153,17 @@ def test_a_self_wake_inside_the_hours_keeps_the_nights_sleep_after(tv, caplog):
         assert at(tv, 23 * HOUR + 31 * 60, False) == "blanked"
     assert caplog.text.count(LINE) == 1
     assert sleeps(tv) == ["5"] and blanked(tv)
+    assert control(tv)["empty_sleep"] is True  # the off step's Sleep After from here on
+    # The next standby is Art Frames' own off.
+    tv["display"]["power"] = "standby"
+    assert at(tv, 23 * HOUR + 36 * 60, False, **OFF) == "standby"
+    assert control(tv)["tv_off"] is True
+    # A scheduled wake comes near while the TV is on again: Sleep After goes off first.
+    tv["display"]["power"] = "on"
+    assert at(tv, 23 * HOUR + 40 * 60, False) == "blanked"
+    monkeypatch.setattr(tv["screen"].controller, "_wake_window", lambda cfg, now: (True, now, False))
+    assert at(tv, 23 * HOUR + 41 * 60, False) == "day"
+    assert sleeps(tv) == ["5", "off"] and control(tv)["empty_sleep"] is False
 
 
 def test_a_self_wake_in_a_dark_room_logs_and_changes_nothing(tv, caplog):
@@ -237,19 +248,20 @@ def test_a_tv_that_refuses_the_level_still_gets_sleep_after(room, caplog):
     assert levels(room) == [1]  # no endless tries
 
 
-def test_a_failed_level_is_tried_again_and_then_given_up(room, caplog):
+def test_a_failed_level_never_holds_back_sleep_after(room, caplog):
     room["screen"].controller.tv_factory = lambda cfg: StubbornTV(room["display"], room["calls"])
     room["display"]["motion_error"] = "not-art-mode"
     empty_until_blank(room)
     start = 60 + 30 * 60
     with caplog.at_level(logging.INFO):
-        assert at(room, start, False) == "motion-not-art-mode"
-        assert room["display"]["motion_timer"] == "5" and control(room).get("night") is None
+        assert at(room, start, False) == "tv_off"  # Sleep After is set and recorded at once
+        state = control(room)
+        assert room["display"]["motion_timer"] == "5" and state["night"] == "5" and state["empty_sleep"] is True
         assert at(room, start + 60, False) == "blanked" and levels(room) == [1]  # waits SAMSUNG_RETRY
-        assert at(room, start + 5 * 60, False) == "motion-not-art-mode"
-        assert at(room, start + 10 * 60, False) == "tv_off"  # the third failure ends the tries
+        assert at(room, start + 5 * 60, False) == "motion"
+        assert at(room, start + 10 * 60, False) == "motion"  # the third failure ends the tries
+        assert at(room, start + 15 * 60, False) == "blanked"
     assert levels(room) == [1, 1, 1] and sleeps(room) == ["5"]
-    assert control(room)["night"] == "5"
     assert caplog.text.count("motion sensitivity not changed (not-art-mode); Art Frames tries again in 5 min") == 1
     assert "motion sensitivity not changed (not-art-mode); Art Frames leaves it as it is" in caplog.text
     assert "Sleep After not changed" not in caplog.text
@@ -260,10 +272,113 @@ def test_a_second_try_that_works_sets_the_level(room):
     room["display"]["motion_error"] = "failed"
     empty_until_blank(room)
     start = 60 + 30 * 60
-    assert at(room, start, False) == "motion-failed"
+    assert at(room, start, False) == "tv_off"
     room["display"]["motion_error"] = None
-    assert at(room, start + 5 * 60, False) == "tv_off"
+    assert at(room, start + 5 * 60, False) == "motion"
     assert room["display"]["motion_sensitivity"] == 1 and sleeps(room) == ["5"]
+    assert at(room, start + 10 * 60, False) == "blanked" and levels(room) == [1, 1]
+
+
+def test_someone_in_after_a_failed_level_still_turns_sleep_after_off(room):
+    # The motion sensitivity change failed, but Art Frames knows it set Sleep After: someone there turns it off.
+    room["screen"].controller.tv_factory = lambda cfg: StubbornTV(room["display"], room["calls"])
+    room["display"]["motion_error"] = "failed"
+    sleep_set(room)
+    assert at(room, 60 + 32 * 60, True) == "day"
+    assert room["display"]["motion_timer"] == "off" and control(room)["night"] is None
+    assert room["display"].get("motion_sensitivity", 2) == 2 and "motion_sensitivity" not in saved(room)
+
+
+def test_standby_after_a_failed_level_is_still_art_frames_own_off(room):
+    room["screen"].controller.tv_factory = lambda cfg: StubbornTV(room["display"], room["calls"])
+    room["display"]["motion_error"] = "not-confirmed"
+    turned_off(room)  # asserts tv_off
+
+
+def test_a_failed_restore_keeps_the_night_working_and_is_tried_again(tv):
+    tv["screen"].controller.tv_factory = lambda cfg: StubbornTV(tv["display"], tv["calls"])
+    at(tv, 15 * HOUR - 120, False)
+    assert at(tv, 15 * HOUR, False) == "night" and tv["display"]["motion_sensitivity"] == 1
+    tv["display"]["motion_error"] = "failed"
+    assert at(tv, 15 * HOUR + 60, True) == "day"  # someone there: Sleep After off; the level stays for now
+    assert tv["display"]["motion_timer"] == "off" and control(tv)["night"] is None
+    assert tv["display"]["motion_sensitivity"] == 1 and saved(tv)["motion_sensitivity"] == 2
+    # The room empties: the short Sleep After is set again.
+    assert at(tv, 15 * HOUR + 120, False) != "night"
+    assert at(tv, 15 * HOUR + 240, False) == "night"
+    assert tv["display"]["motion_timer"] == "5" and saved(tv)["motion_sensitivity"] == 2
+    # Someone there again, and the TV takes the level now: the owner's level is back.
+    tv["display"]["motion_error"] = None
+    assert at(tv, 15 * HOUR + 600, True) == "day"
+    assert tv["display"]["motion_sensitivity"] == 2 and "motion_sensitivity" not in saved(tv)
+
+
+def test_a_failed_restore_is_tried_again_while_sleep_after_stays_off(tv):
+    tv["screen"].controller.tv_factory = lambda cfg: StubbornTV(tv["display"], tv["calls"])
+    at(tv, 15 * HOUR - 120, False)
+    assert at(tv, 15 * HOUR, False) == "night"
+    tv["display"]["motion_error"] = "failed"
+    assert at(tv, 15 * HOUR + 60, True) == "day"
+    for minutes in (6, 11, 16, 21):  # more failures than MAX_SAMSUNG_TRIES: the owner's level is never given up
+        assert at(tv, 15 * HOUR + 60 * minutes, True) == "motion"
+    assert tv["display"]["motion_sensitivity"] == 1 and saved(tv)["motion_sensitivity"] == 2
+    tv["memory"].__dict__.update(sensor_control.Memory().__dict__)  # a restart of Art Frames in between
+    tv["display"]["motion_error"] = None
+    assert at(tv, 15 * HOUR + 60 * 22, True) == "motion"
+    assert tv["display"]["motion_sensitivity"] == 2 and "motion_sensitivity" not in saved(tv)
+    assert at(tv, 15 * HOUR + 60 * 28, True) != "motion"
+
+
+def test_turn_on_now_after_a_self_wake_brings_the_image_back(room):
+    turned_off(room)
+    room["display"]["power"] = "on"
+    assert at(room, 60 + 50 * 60, False) == "blanked" and room["memory"].self_woke
+    room["screen"].controller._asked_on(room["screen"].configs.load())
+    assert at(room, 60 + 51 * 60, False) == "day"
+    assert room["display"]["motion_timer"] == "off"
+    assert at(room, 60 + 51 * 60 + 5, False) == "restart" and not blanked(room)
+    assert at(room, 60 + 51 * 60 + 10, False) == "away"  # the steps count again from now
+
+
+def test_art_frames_own_wake_is_no_self_wake_when_the_person_has_left(room, caplog):
+    turned_off(room)
+    assert at(room, 60 + 40 * 60, True, **OFF) == "woke"
+    with caplog.at_level(logging.INFO):
+        assert at(room, 60 + 40 * 60 + 5, False) == "day"  # they walked past: still Art Frames' own screen-on
+        assert at(room, 60 + 40 * 60 + 10, False) == "restart"
+    assert LINE not in caplog.text and not blanked(room)
+
+
+def test_a_wake_from_before_the_off_does_not_hide_a_self_wake(room, caplog):
+    sleep_set(room)
+    sensor_control.merge(room["screen"].library, sensor_control.CONTROL, wake_at=1.0, wake_result="confirmed")
+    room["display"]["power"] = "standby"
+    assert at(room, 60 + 36 * 60, False, **OFF) == "standby"
+    room["display"]["power"] = "on"
+    with caplog.at_level(logging.INFO):
+        assert at(room, 60 + 50 * 60, False) == "blanked"
+    assert LINE in caplog.text
+
+
+def test_control_on_again_before_the_restore_puts_the_level_back(room):
+    room["display"]["motion_sensitivity"] = 3
+    sleep_set(room)
+
+    def switch(on):
+        def change(raw):
+            raw["sensor"]["enabled"] = on
+        room["screen"].configs.mutate(change)
+    switch(False)
+    room["clock"].now += 5
+    room["status"]()
+    assert room["run"]() == "off"  # a restore waits
+    switch(True)
+    sensor_control.request_samsung(room["screen"].library, "off")  # what turning control on asks for
+    room["clock"].now += HOUR
+    room["status"]()
+    assert samsung(room) == "done"
+    assert room["display"]["motion_sensitivity"] == 3 and room["display"]["motion_timer"] == "off"
+    assert "motion_sensitivity" not in saved(room)
 
 
 def test_control_off_restores_the_owners_motion_sensitivity(room):
