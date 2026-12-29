@@ -464,10 +464,10 @@ def test_control_off_restores_the_owners_motion_sensitivity(room):
     assert room["screen"].library.state(sensor_control.SAMSUNG)["saved"] is None
 
 
-def test_a_restore_goes_on_when_the_tv_no_longer_takes_the_level(room):
+def control_off_with_a_restore_waiting(room, error):
     room["screen"].controller.tv_factory = lambda cfg: StubbornTV(room["display"], room["calls"])
     sleep_set(room)
-    room["display"]["motion_error"] = "not-reported"
+    room["display"]["motion_error"] = error
 
     def off(raw):
         raw["sensor"]["enabled"] = False
@@ -475,6 +475,31 @@ def test_a_restore_goes_on_when_the_tv_no_longer_takes_the_level(room):
     room["clock"].now += 5
     room["status"]()
     room["run"]()
+
+
+def restore_later(room):
     room["clock"].now += HOUR
     room["status"]()
-    assert samsung(room) == "done" and room["display"]["motion_timer"] == "15"
+    return samsung(room)
+
+
+def test_a_restore_goes_on_when_the_tv_refuses_the_level(room):
+    control_off_with_a_restore_waiting(room, "rejected")
+    assert restore_later(room) == "done" and room["display"]["motion_timer"] == "15"
+
+
+def test_a_bad_read_in_the_restore_keeps_the_owners_level_and_tries_again(room):
+    control_off_with_a_restore_waiting(room, "not-reported")
+    assert restore_later(room) == "not-confirmed"
+    state = room["screen"].library.state(sensor_control.SAMSUNG)
+    assert state["want"] == "restore" and state["saved"]["motion_sensitivity"] == 2
+    room["display"]["motion_error"] = None
+    assert restore_later(room) == "done"
+    assert room["display"]["motion_sensitivity"] == 2 and room["display"]["motion_timer"] == "15"
+
+
+def test_a_restore_that_never_reads_the_level_ends_after_three_tries(room):
+    control_off_with_a_restore_waiting(room, "not-reported")
+    assert [restore_later(room) for _ in range(3)] == ["not-confirmed"] * 3
+    assert room["screen"].library.state(sensor_control.SAMSUNG)["want"] is None  # no endless tries
+    assert room["display"]["motion_timer"] == "15"

@@ -1437,11 +1437,14 @@ def _forget(library, keys):
 
 
 def _restore_motion(ctl, level):
-    """Put the owner's motion sensitivity back. True when the TV reports it, or does not take the setting at
-    all: then there is nothing to try again."""
+    """Put the owner's motion sensitivity back. True when the TV reports it, or refuses the change: then there
+    is nothing to try again. "not-reported" is a bad settings read (a saved level proves the TV lists the
+    setting): False, so the restore tries again, at most MAX_SAMSUNG_TRIES times like any unconfirmed change."""
     try:
         return ctl.set_option("motion_sensitivity", level).reported == level
     except DisplayError as error:
+        if error.code == "not-reported":
+            return False
         if error.code in MOTION_REFUSED:
             return True
         raise
