@@ -376,9 +376,75 @@ def test_control_on_again_before_the_restore_puts_the_level_back(room):
     sensor_control.request_samsung(room["screen"].library, "off")  # what turning control on asks for
     room["clock"].now += HOUR
     room["status"]()
-    assert samsung(room) == "done"
-    assert room["display"]["motion_sensitivity"] == 3 and room["display"]["motion_timer"] == "off"
-    assert "motion_sensitivity" not in saved(room)
+    assert samsung(room) == "done" and room["display"]["motion_timer"] == "off"
+    assert at(room, 2 * HOUR, True) == "motion"  # the control pass puts the level back
+    assert room["display"]["motion_sensitivity"] == 3 and "motion_sensitivity" not in saved(room)
+
+
+def test_a_level_that_cannot_be_put_back_never_holds_up_control(room):
+    room["screen"].controller.tv_factory = lambda cfg: StubbornTV(room["display"], room["calls"])
+    sleep_set(room)
+
+    def switch(on):
+        def change(raw):
+            raw["sensor"]["enabled"] = on
+        room["screen"].configs.mutate(change)
+    switch(False)
+    room["clock"].now += 5
+    room["status"]()
+    assert room["run"]() == "off"
+    switch(True)
+    sensor_control.request_samsung(room["screen"].library, "off")
+    room["display"]["motion_error"] = "failed"
+    room["clock"].now += HOUR
+    room["status"]()
+    assert samsung(room) == "done"  # the "off" request ends: control runs
+    assert room["screen"].library.state(sensor_control.SAMSUNG)["want"] is None
+    assert at(room, 2 * HOUR, True) == "motion" and saved(room)["motion_sensitivity"] == 2  # still tried
+    assert at(room, 2 * HOUR + 5, True) != "samsung"
+
+
+def night_then_failed_restore(tv):
+    """The night set level 1 (the owner's is 2); someone is there, and the restore fails once."""
+    tv["screen"].controller.tv_factory = lambda cfg: StubbornTV(tv["display"], tv["calls"])
+    at(tv, 15 * HOUR - 120, False)
+    assert at(tv, 15 * HOUR, False) == "night"
+    tv["display"]["motion_error"] = "failed"
+    assert at(tv, 15 * HOUR + 60, True) == "day"
+    tv["display"]["motion_error"] = None
+    assert tv["display"]["motion_sensitivity"] == 1 and saved(tv)["motion_sensitivity"] == 2
+
+
+def test_one_empty_settings_read_keeps_the_owners_level(tv, monkeypatch):
+    night_then_failed_restore(tv)
+    real = PowerTV.display_settings
+    monkeypatch.setattr(PowerTV, "display_settings", lambda self: {**real(self), "motion_sensitivity": None})
+    assert at(tv, 15 * HOUR + 6 * 60, True) == "motion"  # a bad read: nothing forgotten
+    assert saved(tv)["motion_sensitivity"] == 2 and tv["display"]["motion_sensitivity"] == 1
+    monkeypatch.setattr(PowerTV, "display_settings", real)
+    assert at(tv, 15 * HOUR + 11 * 60, True) == "motion"
+    assert tv["display"]["motion_sensitivity"] == 2 and "motion_sensitivity" not in saved(tv)
+
+
+def test_a_not_reported_restore_keeps_the_owners_level(tv):
+    tv["screen"].controller.tv_factory = lambda cfg: StubbornTV(tv["display"], tv["calls"])
+    at(tv, 15 * HOUR - 120, False)
+    assert at(tv, 15 * HOUR, False) == "night"
+    tv["display"]["motion_error"] = "not-reported"  # the change's own settings read was a bad one
+    assert at(tv, 15 * HOUR + 60, True) == "day"
+    assert saved(tv)["motion_sensitivity"] == 2
+    tv["display"]["motion_error"] = None
+    assert at(tv, 15 * HOUR + 6 * 60, True) == "motion"
+    assert tv["display"]["motion_sensitivity"] == 2 and "motion_sensitivity" not in saved(tv)
+
+
+def test_a_level_the_owner_set_meanwhile_is_left_alone(tv):
+    night_then_failed_restore(tv)
+    tv["display"]["motion_sensitivity"] = 3  # the owner, on the Picture page
+    del tv["calls"][:]
+    assert at(tv, 15 * HOUR + 6 * 60, True) == "motion"
+    assert tv["display"]["motion_sensitivity"] == 3 and levels(tv) == []
+    assert "motion_sensitivity" not in saved(tv)
 
 
 def test_control_off_restores_the_owners_motion_sensitivity(room):

@@ -839,20 +839,26 @@ def _night_motion(screen, memory, settings, night, now):
     """
     ctl, library = screen.controller, screen.library
     memory.motion_pending = False
+    low = MOTION_SENSITIVITY_RANGE[0]
     current = as_level(settings.get("motion_sensitivity"))
-    if current is None:
-        if not night:
-            _forget(library, ["motion_sensitivity"])  # the TV does not list it any more: nothing to put back
-        return
     with state_lock(library):
         samsung = dict(library.state(SAMSUNG) or {})
         saved = dict(samsung.get("saved") or {})
-        if night and "motion_sensitivity" not in saved:
+        if night and current is not None and "motion_sensitivity" not in saved:
             saved["motion_sensitivity"] = current  # saved first, so a restart in between still restores
             library.set_state(SAMSUNG, {**samsung, "saved": saved})
-    value = MOTION_SENSITIVITY_RANGE[0] if night else as_level(saved.get("motion_sensitivity"))
+    value = low if night else as_level(saved.get("motion_sensitivity"))
     if value is None:
         return  # day, and Art Frames did not change it
+    if current is None:
+        # For the night: the TV does not list the setting. For the day: a saved level proves the TV lists it,
+        # so this read was a bad one. Keep the saved level and try again.
+        if not night:
+            _motion_failed(screen, memory, night, "not-reported", now)
+        return
+    if not night and current != low:
+        _forget(library, ["motion_sensitivity"])  # the owner set a level since: leave it, nothing to put back
+        return
     if current != value:
         result, error = _tv_call(screen, ctl.set_option, "motion_sensitivity", value)
         memory.wrote_at = now
@@ -876,7 +882,8 @@ def _motion_failed(screen, memory, night, error, now):
         memory.motion_pending, memory.motion_after = True, now + BUSY_RETRY
         return
     memory.motion_tries += 1
-    refused = error in MOTION_REFUSED
+    # For the owner's level, "not-reported" is one bad settings read, not a refusal: the saved level stays.
+    refused = error in MOTION_REFUSED and (night or error != "not-reported")
     if refused or night and memory.motion_tries >= MAX_SAMSUNG_TRIES:
         memory.motion_tries, memory.motion_error = 0, None
         log.warning("TV %s: motion sensitivity not changed (%s); Art Frames leaves it as it is", screen.id, error)
@@ -1482,13 +1489,8 @@ def samsung_step(screen, cfg, memory, now):
                     reported = ctl.set_option("motion_timer", "off").reported
                 left.remove(key)
                 done = reported == "off" and done
-            # Control is on again before a restore ran: the level Art Frames lowered comes back here.
-            level = as_level(saved.get("motion_sensitivity"))
-            if level is not None:
-                if as_level(settings.get("motion_sensitivity")) in (None, level) or _restore_motion(ctl, level):
-                    _forget(library, ["motion_sensitivity"])
-                else:
-                    done = False
+            # A saved motion sensitivity (control is on again before a restore ran) never holds this request
+            # open: the control pass puts it back (_motion_again).
         else:
             saved, done = state.get("saved") or {}, True
             for action in reversed(AWAY_ACTIONS):
