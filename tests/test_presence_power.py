@@ -190,7 +190,7 @@ def test_the_end_of_the_hours_sets_the_shortest_sleep_after_and_keeps_the_blank(
     assert tv["display"]["motion_timer"] == "5"  # the shortest value the TV lists
     assert control(tv)["night"] == "5"
     saved = tv["screen"].library.state(sensor_control.SAMSUNG)["saved"]
-    assert saved == {"motion_timer": "15"}  # the owner's value, for every off path
+    assert saved == {"motion_timer": "15", "motion_sensitivity": 2}  # the owner's values, for every off path
     assert blanked(tv)  # a dark screen until the TV turns itself off
     assert at(tv, 15 * HOUR + 5, False) == "blanked"  # nothing more to do
 

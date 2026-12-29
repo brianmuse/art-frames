@@ -75,7 +75,7 @@ The Frame turns its screen off when its own motion sensor sees no one. A deep fr
   2. The room is empty: the screen dims at once and blanks after 15 min. At 30 min, Art Frames lets the TV turn itself off, about 5 min later. These are the defaults; you can change each time.
   3. The room is dark (default: below 5 lux): the screen blanks at once, even with someone there, and the TV turns itself off about 5 min later. Nothing turns it on until the light is at least twice that level and someone is there. Pick **Never** to turn this off.
   4. With a light reading, the brightness follows the room light.
-- **How "off" works:** on a Frame in Art Mode, the power key does nothing. Art Frames sets the TV's own **Sleep After** timer to its shortest value, and the TV turns itself off. It saves your own Sleep After value first and puts it back when you turn sensor control off.
+- **How "off" works:** on a Frame in Art Mode, the power key does nothing. Art Frames sets the TV's own **Sleep After** timer to its shortest value, and the TV turns itself off. It saves your own Sleep After value first and puts it back when you turn sensor control off. While the short Sleep After is set, it also sets the TV's **Motion sensitivity** to the lowest level, so the TV's own motion sensor turns the screen on less often. Your own level comes back when Sleep After goes off again.
 
 ![The "When the room is empty or dark" settings on the Sensor page](docs/images/ui-sensor-dark.webp)
 

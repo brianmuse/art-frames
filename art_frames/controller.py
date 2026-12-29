@@ -508,11 +508,21 @@ class Controller:
                  _shown(probe["power"]), _shown(probe["art_mode"]), _shown(probe["since_off"]))
         return probe
 
+    def _asked_on(self, cfg):
+        """The owner turned the screen on (Screen on, Turn on now): tell sensor control, so it does not take the
+        TV for one that came on by itself in an empty room (sensor_control.step)."""
+        if cfg.sensor.enabled:
+            from . import sensor_control  # sensor_control imports this module
+
+            sensor_control.merge(self.library, sensor_control.CONTROL, asked_on=True)
+
     def screen_on(self):
         def run(tv, device, cfg):
             result = tv.screen_on()
             if result.result in {"confirmed", "tv-mode"}:
                 self.library.delete_state("screen_off_at:" + device)  # the screen is on again
+            if result.result == "confirmed":
+                self._asked_on(cfg)
             return result
         result, _, _ = self._screen_action(run, power=True)
         name = getattr(self.configs, "id", "main")
@@ -800,6 +810,7 @@ class Controller:
                 raise
             if not woke:
                 return "watching"
+            self._asked_on(cfg)
             return self._tick(None, force=True, scheduled_wake=False, cfg=cfg)
         return self._exclusive(run)
 
